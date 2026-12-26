@@ -505,7 +505,8 @@ def test_unrelated_400_is_not_swallowed_by_fields_fallback():
     assert len(client.requests) == 1
 
 
-def test_non_json_error_raises_api_error():
+def test_non_json_error_raises_api_error(monkeypatch):
+    monkeypatch.setattr(szurubooru.time, 'sleep', lambda _: None)
     client = RecordingClient(lambda request: httpx.Response(502, text='Bad Gateway'))
     with pytest.raises(SzurubooruApiError) as exc_info:
         client.szuru.get_post('1')
