@@ -87,6 +87,7 @@ FIND_DUPLICATES_DEFAULTS = {
     'workers': 4,
     'limit': None,
     'set_relations': False,
+    'use_thumbnails': False,
     'hide_progress': False,
 }
 

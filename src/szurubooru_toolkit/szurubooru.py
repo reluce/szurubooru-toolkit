@@ -12,7 +12,7 @@ import httpx
 from loguru import logger
 
 # Only the post fields parse_post consumes; slims down large search responses
-POST_FIELDS = 'id,source,contentUrl,version,relations,checksumMD5,type,safety,tags'
+POST_FIELDS = 'id,source,contentUrl,thumbnailUrl,version,relations,checksumMD5,type,safety,tags'
 
 # Oxibooru spells the MD5 checksum *selector* checksumMd5 (the response key stays
 # checksumMD5); the client falls back to this automatically when the server
@@ -410,6 +410,8 @@ class Szurubooru:
         post.source = response['source'] if response['source'] else ''
         content_url = response['contentUrl']
         post.content_url = urllib.parse.urljoin(self.szuru_url + '/', content_url)
+        thumbnail_url = response.get('thumbnailUrl')
+        post.thumbnail_url = urllib.parse.urljoin(self.szuru_url + '/', thumbnail_url) if thumbnail_url else None
         post.version = response['version']
         post.relations = response['relations']
         post.md5 = response['checksumMD5']
@@ -680,6 +682,7 @@ class Post:
         self.id: str = None
         self.source: str = None
         self.content_url: str = None
+        self.thumbnail_url: str | None = None
         self.version = None
         self.relations: list = []
         self.tags: list = []

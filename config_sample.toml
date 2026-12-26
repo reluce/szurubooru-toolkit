@@ -90,6 +90,9 @@ workers = 4
 # Maximum Hamming distance between perceptual hashes to consider posts duplicates
 threshold = 4
 set_relations = false
+# Hash szurubooru thumbnails instead of full-resolution files (~50-100x less bandwidth/CPU/RAM).
+# Trade-off: center-cropped thumbnails can miss duplicates with different aspect ratios.
+use_thumbnails = false
 workers = 4
 hide_progress = false
 
