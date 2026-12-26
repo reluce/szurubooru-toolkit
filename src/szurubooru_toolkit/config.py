@@ -36,6 +36,8 @@ AUTO_TAGGER_DEFAULTS = {
     'wd_tagger': False,
     'wd_tagger_model': 'SmilingWolf/wd-eva02-large-tagger-v3',
     'wd_tagger_providers': [],
+    'wd_tagger_threads': 0,
+    'wd_tagger_low_memory': False,
     'wd_tagger_threshold': 0.35,
     'wd_tagger_character_threshold': 0.75,
     'wd_tagger_forced': False,

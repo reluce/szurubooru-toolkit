@@ -43,6 +43,10 @@ wd_tagger_model = "SmilingWolf/wd-eva02-large-tagger-v3"
 # Optional hardware acceleration, e.g. ["CoreMLExecutionProvider"] on Apple Silicon
 # or ["CUDAExecutionProvider"] on NVIDIA GPUs. CPU is always kept as fallback.
 wd_tagger_providers = []
+# CPU threads per ONNX inference call (0 = auto; divides cores across workers when >1).
+wd_tagger_threads = 0
+# Disable ONNX Runtime CPU memory arena/pattern caching to cut RAM usage on low-RAM hosts (e.g. NAS).
+wd_tagger_low_memory = false
 wd_tagger_threshold = 0.35
 wd_tagger_character_threshold = 0.75
 wd_tagger_forced = false

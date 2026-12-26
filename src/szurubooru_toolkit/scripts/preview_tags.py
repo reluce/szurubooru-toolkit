@@ -121,7 +121,12 @@ def main(target: str) -> None:
         logger.critical(f'"{target}" is neither an existing file nor a post id.')
         exit(1)
 
-    tagger = WDTagger(config.auto_tagger['wd_tagger_model'], config.auto_tagger['wd_tagger_providers'])
+    tagger = WDTagger(
+        config.auto_tagger['wd_tagger_model'],
+        config.auto_tagger['wd_tagger_providers'],
+        threads=config.auto_tagger['wd_tagger_threads'],
+        low_memory=config.auto_tagger['wd_tagger_low_memory'],
+    )
 
     results = tagger.predict_video(media) if is_video else tagger.predict(media)
 
