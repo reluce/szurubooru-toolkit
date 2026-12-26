@@ -7,8 +7,10 @@ import subprocess
 import threading
 import urllib.parse
 import warnings
+from concurrent.futures import FIRST_COMPLETED
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import as_completed
+from concurrent.futures import wait
 from datetime import datetime
 from functools import total_ordering
 from io import BytesIO
@@ -80,14 +82,27 @@ def shrink_img(
         buffer = BytesIO()  # Image will get saved to this buffer
         shrunk = False
 
+        # Determine target size before pixel decoding so JPEGs can DCT-downscale
+        # during load instead of decoding full-resolution megapixel buffers.
+        target_size = None
+        should_shrink = bool(shrink_threshold and total_pixel > shrink_threshold)
+        if resize and should_shrink:
+            target_size = (min(1000, shrink_dimensions[0]), min(1000, shrink_dimensions[1]))
+        elif resize:
+            target_size = (1000, 1000)
+        elif should_shrink:
+            target_size = shrink_dimensions
+
+        if target_size is not None:
+            img.draft('RGB' if convert else None, (target_size[0] * 2, target_size[1] * 2))
+
         if resize:
             img.thumbnail((1000, 1000))
             shrunk = True
 
-        if shrink_threshold:
-            if total_pixel > shrink_threshold:
-                img.thumbnail(shrink_dimensions)
-                shrunk = True
+        if should_shrink:
+            img.thumbnail(shrink_dimensions)
+            shrunk = True
 
         if convert:
             img.convert('RGB').save(buffer, format='JPEG', optimize=True, quality=convert_quality)
@@ -345,19 +360,22 @@ def run_concurrently(items, worker, workers: int, total: int, hide_progress: boo
             safe_worker(item)
         return
 
-    # items may be a lazily-paginated generator that takes minutes to consume, so
-    # create the bar before submitting and count completed work via callbacks —
-    # otherwise no bar exists until every page has been fetched.
+    # items may be a lazily-paginated generator that yields tens of thousands of posts.
+    # Cap in-flight futures to O(workers) so memory stays bounded and we don't drain
+    # the entire generator before workers finish early items.
     progress = tqdm(total=total, ncols=80, position=0, leave=False, disable=hide_progress)
     executor = ThreadPoolExecutor(max_workers=workers)
+    max_in_flight = workers * 2
+    pending = set()
     try:
-        futures = []
         for item in items:
-            future = executor.submit(safe_worker, item)
-            future.add_done_callback(lambda _: progress.update(1))
-            futures.append(future)
-        for _ in as_completed(futures):
-            pass
+            if len(pending) >= max_in_flight:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                progress.update(len(done))
+            pending.add(executor.submit(safe_worker, item))
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            progress.update(len(done))
     except BaseException:
         executor.shutdown(wait=False, cancel_futures=True)
         raise

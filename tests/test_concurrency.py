@@ -145,6 +145,33 @@ def test_run_concurrently_actually_parallel():
     assert time.monotonic() - start < 5
 
 
+def test_run_concurrently_bounds_in_flight_items():
+    produced = 0
+    max_ahead = 0
+    completed = 0
+    lock = threading.Lock()
+
+    def items():
+        nonlocal produced
+        for i in range(40):
+            with lock:
+                produced += 1
+            yield i
+
+    def worker(item):
+        nonlocal max_ahead, completed
+        time.sleep(0.01)
+        with lock:
+            max_ahead = max(max_ahead, produced - completed)
+            completed += 1
+
+    run_concurrently(items(), worker, workers=2, total=40, hide_progress=True)
+
+    assert completed == 40
+    # At most workers * 2 futures in flight (plus 1 item pulled right before waiting)
+    assert max_ahead <= 5
+
+
 def test_implications_create_missing_loses_race_to_other_worker(monkeypatch):
     class RacingSzuru(FakeSzuruTags):
         def create_tag(self, name, category='default', overwrite=False):

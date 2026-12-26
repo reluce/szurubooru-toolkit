@@ -76,9 +76,14 @@ def main(query: str = '*') -> None:
 
         hashes: dict[int, int] = {}
         hashes_lock = threading.Lock()
+        use_thumbnails = bool(config.find_duplicates.get('use_thumbnails', False))
 
         def worker(post) -> None:
-            image_hash = dhash(download_media(post.content_url, post.md5))
+            if use_thumbnails and post.thumbnail_url:
+                media = download_media(post.thumbnail_url)
+            else:
+                media = download_media(post.content_url, post.md5)
+            image_hash = dhash(media)
 
             if image_hash is not None:
                 with hashes_lock:

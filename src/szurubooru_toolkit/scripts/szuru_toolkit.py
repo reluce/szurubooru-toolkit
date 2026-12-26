@@ -311,12 +311,19 @@ def click_preview_tags(ctx, target, min_score):
     help=f'Relate the posts of each duplicate set to each other (default: {config.FIND_DUPLICATES_DEFAULTS["set_relations"]}).',
 )
 @click.option(
+    '--use-thumbnails/--no-use-thumbnails',
+    help=(
+        'Hash post thumbnails instead of full-resolution files for much lower bandwidth/CPU/RAM '
+        f'(may miss aspect-ratio-cropped duplicates; default: {config.FIND_DUPLICATES_DEFAULTS["use_thumbnails"]}).'
+    ),
+)
+@click.option(
     '--workers',
     type=int,
     help=f'How many posts to download and hash concurrently (default: {config.FIND_DUPLICATES_DEFAULTS["workers"]}).',
 )
 @click.pass_context
-def click_find_duplicates(ctx, query, threshold, limit, set_relations, workers):
+def click_find_duplicates(ctx, query, threshold, limit, set_relations, use_thumbnails, workers):
     """
     Find visually duplicate posts via perceptual hashing
 

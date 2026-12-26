@@ -403,7 +403,7 @@ def upload_post(
             if post.similar_posts:
                 relations_batch.add(post_id, post.similar_posts)
             if file_ext not in ['mp4', 'webm']:
-                relations_batch.add_hash(post_id, dhash(file))
+                relations_batch.add_hash(post_id, dhash(post.media))
 
         # Tag post if enabled
         if config.upload_media['auto_tag']:
