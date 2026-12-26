@@ -46,3 +46,49 @@ def test_find_duplicate_clusters_transitive():
     clusters = find_duplicate_clusters(hashes, max_distance=4)
 
     assert clusters == [{1, 2, 3}]
+
+
+def test_use_thumbnails_downloads_thumbnail_url_without_md5(monkeypatch):
+    from szurubooru_toolkit.config import Config
+    from szurubooru_toolkit.scripts import find_duplicates
+    from szurubooru_toolkit.szurubooru import Post
+
+    p1 = Post()
+    p1.id = '1'
+    p1.content_url = 'http://szuru.local/data/posts/1.png'
+    p1.thumbnail_url = 'http://szuru.local/data/generated-thumbnails/1.jpg'
+    p1.md5 = 'abc123'
+
+    p2 = Post()
+    p2.id = '2'
+    p2.content_url = 'http://szuru.local/data/posts/2.png'
+    p2.thumbnail_url = None
+    p2.md5 = 'def456'
+
+    class StubSzuru:
+        def get_posts(self, query, videos=False, max_results=None):
+            yield '2'
+            yield p1
+            yield p2
+
+    cfg = Config()
+    cfg.globals['url'] = 'http://szuru.local'
+    cfg.find_duplicates.update(use_thumbnails=True, workers=1, hide_progress=True, set_relations=False, limit=None)
+
+    downloads = []
+
+    def fake_download(url, md5=None):
+        downloads.append((url, md5))
+        return b''
+
+    monkeypatch.setattr(find_duplicates, 'szuru', StubSzuru())
+    monkeypatch.setattr(find_duplicates, 'config', cfg)
+    monkeypatch.setattr(find_duplicates, 'download_media', fake_download)
+    monkeypatch.setattr(find_duplicates, 'dhash', lambda data: 0)
+
+    find_duplicates.main('*')
+
+    assert downloads == [
+        ('http://szuru.local/data/generated-thumbnails/1.jpg', None),
+        ('http://szuru.local/data/posts/2.png', 'def456'),
+    ]
