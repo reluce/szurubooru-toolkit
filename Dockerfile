@@ -20,22 +20,26 @@ ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
 # ffmpeg is only needed for WD tagger video frame sampling, so install it only
-# when the wd-tagger extra is being built.
-RUN apt-get update && apt-get install -y \
-  libssl-dev \
-  libffi-dev \
-  python3-dev \
+# when the wd-tagger extra is being built. --no-install-recommends avoids pulling
+# X11/desktop libraries with ffmpeg, and all locked Python dependencies ship
+# prebuilt manylinux/pure-Python wheels so C build headers are not required.
+RUN apt-get update && apt-get install -y --no-install-recommends \
   cron \
-  && case " $EXTRAS " in *"wd-tagger"*) apt-get install -y ffmpeg ;; esac \
+  && case " $EXTRAS " in *"wd-tagger"*) apt-get install -y --no-install-recommends ffmpeg ;; esac \
   && rm -rf /var/lib/apt/lists/*
-RUN pip3 install --upgrade pip && \
-  pip3 install "uv>=0.11.6"
+
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
 
 WORKDIR ${WORKDIR}
-COPY . .
 
+# Install third-party dependencies before copying the project source so code
+# changes reuse the cached dependency layer; --no-cache avoids baking the uv
+# wheel cache into the image.
 COPY uv.lock pyproject.toml README.md ./
-RUN uv sync --frozen --no-dev $EXTRAS
+RUN uv sync --frozen --no-dev --no-install-project --no-cache $EXTRAS
+
+COPY . .
+RUN uv sync --frozen --no-dev --no-cache $EXTRAS
 
 # The environment is fully baked above; without this, every `uv run` re-syncs
 # against the lockfile and uninstalls the extras. Cron jobs don't inherit ENV,
