@@ -245,3 +245,49 @@ def test_predict_video_hands_ffprobe_a_closed_complete_file(monkeypatch):
     assert WDTagger.predict_video(None, b'video-bytes') is None
     assert seen['content'] == b'video-bytes'
     assert not seen['path'].exists()
+
+
+def test_session_options_apply_threads_and_low_memory(model_dir):
+    tagger = WDTagger(str(model_dir), threads=2, low_memory=True)
+    opts = tagger.session.get_session_options()
+
+    assert opts.intra_op_num_threads == 2
+    assert opts.inter_op_num_threads == 1
+    assert opts.enable_cpu_mem_arena is False
+    assert opts.enable_mem_pattern is False
+
+    tags, rating = tagger.tag_image(make_image((255, 0, 0)), 'safe', set_tag=False)
+    assert sorted(tags) == ['hatsune_miku', 'solo']
+    assert rating == 'safe'
+
+
+def test_predict_batch_runs_single_onnx_call_and_matches_predict(model_dir, monkeypatch):
+    tagger = WDTagger(str(model_dir))
+    images = [make_image((255, 0, 0)), make_image((0, 0, 255)), make_image((0, 255, 0))]
+    expected = [tagger.predict(img) for img in images]
+
+    calls = []
+    real_run = tagger.session.run
+
+    def spy_run(output_names, input_feed):
+        calls.append(input_feed[tagger.input_name].shape)
+        return real_run(output_names, input_feed)
+
+    monkeypatch.setattr(tagger.session, 'run', spy_run)
+
+    batched = tagger.predict_batch(images)
+
+    assert calls == [(3, INPUT_SIZE, INPUT_SIZE, 3)]
+    assert len(batched) == 3
+    for got, exp in zip(batched, expected):
+        # ReduceMean over 448*448 float32 pixels exceeds 2^24 exact precision;
+        # batch=1 vs batch>1 use different SIMD reduction orders on x86_64 ORT.
+        np.testing.assert_allclose(got, exp, atol=1e-2)
+
+
+def test_rgba_transparent_pixels_composite_onto_white(wd_tagger):
+    # Fully transparent pixels composited onto white (255, 255, 255) produce high scores
+    # across all channels; opaque red matches row 2 only.
+    transparent = make_image((0, 0, 0, 0), mode='RGBA')
+    white = make_image((255, 255, 255), mode='RGB')
+    np.testing.assert_allclose(wd_tagger.predict(transparent), wd_tagger.predict(white), atol=1e-5)

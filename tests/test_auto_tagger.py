@@ -169,3 +169,32 @@ def test_tag_posts_overwrite_does_not_mutate_shared_add_tags(monkeypatch):
     assert shared == ['char']
     assert 'implied_tag' in post1.tags
     assert 'implied_tag' in post2.tags
+
+
+def test_wd_tagger_not_loaded_when_no_posts_need_it(monkeypatch, szuru):
+    # Neither an empty query nor posts already tagged by MD5 should load the ONNX model
+    auto_tagger.config.auto_tagger.update(saucenao=False, md5_search=True, wd_tagger=True, wd_tagger_forced=False, workers=1)
+    monkeypatch.setattr(auto_tagger, 'wd_tagger', None)
+
+    from szurubooru_toolkit import wdtagger as wdtagger_module
+
+    def fail_init(*args, **kwargs):
+        raise AssertionError('WDTagger should not be instantiated when no post falls through to it')
+
+    monkeypatch.setattr(wdtagger_module, 'WDTagger', fail_init)
+    monkeypatch.setattr(
+        auto_tagger,
+        'search_boorus',
+        lambda *args, **kwargs: {'danbooru': [BooruPost(id=1, tags='megumin', rating='general')]},
+    )
+    monkeypatch.setattr(auto_tagger, 'download_media', lambda url, md5: b'img')
+
+    # Empty query
+    auto_tagger.main('tagme')
+    assert auto_tagger.wd_tagger is None
+
+    # Non-empty query where MD5 search supplies tags
+    szuru.posts = [make_post()]
+    auto_tagger.main('tagme')
+    assert auto_tagger.wd_tagger is None
+    assert 'megumin' in szuru.updated[0].tags

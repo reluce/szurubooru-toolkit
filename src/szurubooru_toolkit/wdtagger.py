@@ -33,6 +33,9 @@ REVIEW_TAG = 'needs_review'
 VIDEO_SECONDS_PER_FRAME = 15
 VIDEO_MIN_FRAMES = 3
 VIDEO_MAX_FRAMES = 16
+# Micro-batch size for dynamic-batch video frame inference; balances SIMD/GEMM
+# amortization against peak RAM on low-memory hosts.
+VIDEO_BATCH_SIZE = 4
 
 
 def frame_timestamps(duration: float, seconds_per_frame: int = VIDEO_SECONDS_PER_FRAME) -> list[float]:
@@ -70,7 +73,7 @@ def frame_timestamps(duration: float, seconds_per_frame: int = VIDEO_SECONDS_PER
 class WDTagger:
     """Tags images with one of SmilingWolf's WD taggers (https://huggingface.co/SmilingWolf) via ONNX Runtime."""
 
-    def __init__(self, model: str, providers: list[str] = None) -> None:
+    def __init__(self, model: str, providers: list[str] = None, threads: int = 0, low_memory: bool = False) -> None:
         """
         Initializes a WDTagger object and loads the WD tagger model.
 
@@ -82,17 +85,21 @@ class WDTagger:
                 of preference (e.g. ['CoreMLExecutionProvider'] on Apple Silicon or
                 ['CUDAExecutionProvider'] on NVIDIA GPUs). CPU is always kept as fallback.
                 Defaults to CPU only.
+            threads (int, optional): Intra-op CPU thread limit for ONNX Runtime (0 = runtime default).
+            low_memory (bool, optional): Disable ONNX Runtime CPU memory arena and mem pattern to lower peak RAM.
         """
 
-        self.load_model(model, providers)
+        self.load_model(model, providers, threads=threads, low_memory=low_memory)
 
-    def load_model(self, model: str, providers: list[str] = None) -> None:
+    def load_model(self, model: str, providers: list[str] = None, threads: int = 0, low_memory: bool = False) -> None:
         """
         Loads the WD tagger ONNX model and its tag list.
 
         Args:
             model (str): Hugging Face repo id or local directory.
             providers (list[str], optional): ONNX Runtime execution providers. Defaults to CPU only.
+            threads (int, optional): Intra-op CPU thread limit for ONNX Runtime (0 = runtime default).
+            low_memory (bool, optional): Disable ONNX Runtime CPU memory arena and mem pattern to lower peak RAM.
         """
 
         model_dir = Path(model)
@@ -128,10 +135,24 @@ class WDTagger:
 
         resolved_providers = resolve_onnx_providers(providers)
 
+        sess_options = onnxruntime.SessionOptions()
+        sess_options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
+        # Vision tagger backbones execute sequentially; inter-op threading only adds overhead
+        sess_options.inter_op_num_threads = 1
+        if threads and int(threads) > 0:
+            sess_options.intra_op_num_threads = int(threads)
+        if low_memory:
+            sess_options.enable_cpu_mem_arena = False
+            sess_options.enable_mem_pattern = False
+
         try:
             # Inference session; session.run is thread-safe, so concurrent
             # tagging workers can share it without a lock.
-            self.session = onnxruntime.InferenceSession(str(model_path), providers=resolved_providers)
+            self.session = onnxruntime.InferenceSession(
+                str(model_path),
+                sess_options=sess_options,
+                providers=resolved_providers,
+            )
             logger.debug(f'WD tagger model loaded from {model_path} with providers {self.session.get_providers()}')
         except Exception as e:
             logger.debug(f'Model loading error: {e}')
@@ -142,12 +163,18 @@ class WDTagger:
         self.input_name = model_input.name
         self.output_name = self.session.get_outputs()[0].name
         self.input_size = model_input.shape[1]  # Model input is (batch, height, width, 3)
+        batch_dim = model_input.shape[0]
+        self.dynamic_batch = batch_dim is None or isinstance(batch_dim, str)
 
         try:
             with open(tags_path, newline='', encoding='utf-8') as tags_stream:
                 rows = list(csv.DictReader(tags_stream))
             self.tags = np.array([row['name'] for row in rows])
             self.categories = np.array([int(row['category']) for row in rows])
+            category_names = {CATEGORY_GENERAL: 'general', CATEGORY_CHARACTER: 'character'}
+            self._tag_category_map = {
+                row['name']: category_names[int(row['category'])] for row in rows if int(row['category']) in category_names
+            }
         except (FileNotFoundError, KeyError):
             logger.critical(f'selected_tags.csv not found or malformed. Place it next to the model file in {tags_path}.')
             exit(1)
@@ -170,21 +197,30 @@ class WDTagger:
         # draft() lets JPEGs decode at a reduced scale, kept at >= 2x the input size like thumbnail() does.
         size = (self.input_size, self.input_size)
         image.draft(None, (size[0] * 2, size[1] * 2))
-        image = image.convert('RGBA')
-        image.thumbnail(size, Image.BICUBIC)
 
-        canvas = Image.new('RGBA', image.size, (255, 255, 255, 255))
-        canvas.alpha_composite(image)
-        image = canvas.convert('RGB')
+        # Only allocate RGBA buffers and alpha-composite when the image can carry transparency.
+        has_transparency = image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info
+        if has_transparency:
+            image = image.convert('RGBA')
+            image.thumbnail(size, Image.BICUBIC)
+            canvas = Image.new('RGBA', image.size, (255, 255, 255, 255))
+            canvas.alpha_composite(image)
+            image = canvas.convert('RGB')
+        else:
+            if image.mode != 'RGB':
+                image = image.convert('RGB')
+            image.thumbnail(size, Image.BICUBIC)
 
         max_dim = max(image.size)
-        padded = Image.new('RGB', (max_dim, max_dim), (255, 255, 255))
-        padded.paste(image, ((max_dim - image.width) // 2, (max_dim - image.height) // 2))
+        if image.width != image.height or max_dim != self.input_size:
+            padded = Image.new('RGB', (max_dim, max_dim), (255, 255, 255))
+            padded.paste(image, ((max_dim - image.width) // 2, (max_dim - image.height) // 2))
+            if max_dim != self.input_size:
+                padded = padded.resize((self.input_size, self.input_size), Image.BICUBIC)
+        else:
+            padded = image
 
-        if max_dim != self.input_size:
-            padded = padded.resize((self.input_size, self.input_size), Image.BICUBIC)
-
-        image_array = np.asarray(padded, dtype=np.float32)[:, :, ::-1]  # RGB -> BGR
+        image_array = np.ascontiguousarray(np.asarray(padded, dtype=np.float32)[:, :, ::-1])  # RGB -> BGR
 
         return np.expand_dims(image_array, axis=0)
 
@@ -214,6 +250,48 @@ class WDTagger:
             logger.debug(f'Prediction error: {e}')
             logger.warning('Failed to predict image with WD tagger')
             return None
+
+    def predict_batch(self, images: list[bytes]) -> list[np.ndarray]:
+        """
+        Returns raw per-tag confidence scores for a list of images, batching ONNX calls
+        when the model supports a dynamic batch axis.
+
+        Invalid images are skipped with a warning.
+
+        Args:
+            images (list[bytes]): The image payloads to score.
+
+        Returns:
+            list[np.ndarray]: Per-image confidence score arrays for every decodable image.
+        """
+
+        prepared = []
+        for image in images:
+            try:
+                with Image.open(BytesIO(image)) as opened_image:
+                    prepared.append(self.prepare_image(opened_image))
+            except Exception:
+                logger.warning('Failed to convert image to WD tagger format')
+
+        if not prepared:
+            return []
+
+        if getattr(self, 'dynamic_batch', False) and len(prepared) > 1:
+            batch = np.concatenate(prepared, axis=0)
+            try:
+                outputs = self.session.run([self.output_name], {self.input_name: batch})[0]
+                return [outputs[index] for index in range(len(outputs))]
+            except Exception as e:
+                logger.debug(f'Batched prediction failed, falling back to single-image inference: {e}')
+
+        scores = []
+        for image_array in prepared:
+            try:
+                scores.append(self.session.run([self.output_name], {self.input_name: image_array})[0][0])
+            except Exception as e:
+                logger.debug(f'Prediction error: {e}')
+                logger.warning('Failed to predict image with WD tagger')
+        return scores
 
     def predict_video(self, video: bytes) -> np.ndarray | None:
         """
@@ -259,6 +337,7 @@ class WDTagger:
             logger.debug(f'Sampling {len(timestamps)} frames from a {duration:.1f}s video')
 
             frame_scores = []
+            frame_batch = []
             for timestamp in timestamps:
                 try:
                     # Scaled to the model input in ffmpeg and piped as BMP, which skips PNG compressing a full-size frame
@@ -277,9 +356,13 @@ class WDTagger:
                 if not frame:
                     continue
 
-                scores = self.predict(frame)
-                if scores is not None:
-                    frame_scores.append(scores)
+                frame_batch.append(frame)
+                if len(frame_batch) >= VIDEO_BATCH_SIZE:
+                    frame_scores.extend(self.predict_batch(frame_batch))
+                    frame_batch.clear()
+
+            if frame_batch:
+                frame_scores.extend(self.predict_batch(frame_batch))
 
         if not frame_scores:
             logger.warning('Could not extract any usable frame from video')
@@ -341,10 +424,10 @@ class WDTagger:
 
         if review_threshold is not None:
             review = character_categories & (results > float(review_threshold)) & (results <= float(character_threshold))
-            near_misses = {tag: results[index] for index, tag in enumerate(self.tags) if review[index]}
+            review_indices = np.flatnonzero(review)
 
-            if near_misses:
-                formatted = ', '.join(f'{tag} ({score:.2f})' for tag, score in near_misses.items())
+            if len(review_indices) > 0:
+                formatted = ', '.join(f'{self.tags[index]} ({results[index]:.2f})' for index in review_indices)
                 logger.debug(f'Character scores in review band: {formatted}')
                 tags.append(REVIEW_TAG)
 
@@ -352,6 +435,9 @@ class WDTagger:
 
     def tag_categories(self, tags: list[str]) -> dict[str, str]:
         """Return model categories for selected tags without changing inference results."""
+        category_map = getattr(self, '_tag_category_map', None)
+        if category_map is not None:
+            return {name: category_map[name] for name in tags if name in category_map}
         selected = set(tags)
         names = {CATEGORY_GENERAL: 'general', CATEGORY_CHARACTER: 'character'}
         return {

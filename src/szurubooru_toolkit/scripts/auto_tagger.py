@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib.util
+import os
 import threading
 
 from loguru import logger
@@ -37,6 +39,47 @@ _limit_event = threading.Event()
 # Acquired (and never released) by whichever worker announces the daily limit,
 # so the announcement is logged exactly once even when several workers hit it.
 _limit_announced = threading.Lock()
+
+
+def _resolve_wd_tagger_threads(configured_threads: int, workers: int, providers: list[str]) -> int:
+    """Picks an ONNX intra-op thread count that avoids worker * core oversubscription on CPU."""
+
+    if configured_threads and int(configured_threads) > 0:
+        return int(configured_threads)
+    if workers > 1 and not providers:
+        cpu_count = os.cpu_count() or 1
+        return max(1, cpu_count // workers)
+    return 0
+
+
+def _get_wd_tagger():
+    """Lazily loads the shared WDTagger instance on first actual inference."""
+
+    global wd_tagger
+
+    if wd_tagger is not None:
+        return wd_tagger
+
+    with _clients_lock:
+        if wd_tagger is None:
+            try:
+                from szurubooru_toolkit.wdtagger import WDTagger
+            except ImportError:
+                logger.critical(
+                    'WD tagger support requires the "wd-tagger" extra. Install it with: pip install szurubooru-toolkit[wd-tagger]',
+                )
+                exit(1)
+            workers = max(1, int(config.auto_tagger['workers']))
+            providers = config.auto_tagger['wd_tagger_providers']
+            threads = _resolve_wd_tagger_threads(config.auto_tagger['wd_tagger_threads'], workers, providers)
+            wd_tagger = WDTagger(
+                config.auto_tagger['wd_tagger_model'],
+                providers,
+                threads=threads,
+                low_memory=config.auto_tagger['wd_tagger_low_memory'],
+            )
+
+    return wd_tagger
 
 
 def reset_saucenao_limit() -> None:
@@ -289,7 +332,8 @@ def process_post(  # noqa C901
         (not tags_by_md5 and pixiv_result_only and config.auto_tagger['wd_tagger']) or config.auto_tagger['wd_tagger_forced']
     ) and can_tag_media:
         review_threshold = config.auto_tagger['wd_tagger_review_threshold'] if config.auto_tagger['wd_tagger_review'] else None
-        tag_media = wd_tagger.tag_video if is_video else wd_tagger.tag_image
+        tagger = _get_wd_tagger()
+        tag_media = tagger.tag_video if is_video else tagger.tag_image
 
         result = tag_media(
             image,
@@ -304,7 +348,7 @@ def process_post(  # noqa C901
         if not has_source_rating:
             post.safety = wd_safety
         if config.tag_categories['enabled']:
-            for name, category in wd_tagger.tag_categories(tags_by_wd_tagger).items():
+            for name, category in tagger.tag_categories(tags_by_wd_tagger).items():
                 categories.setdefault(name, category)
 
         # Marker tags don't count as substantive results for the tagme decision below
@@ -436,18 +480,11 @@ def main(  # noqa C901
                 if sauce is None:
                     sauce = SauceNao(config, cooldown=_cooldown)
 
-        if config.auto_tagger['wd_tagger']:
-            try:
-                from szurubooru_toolkit.wdtagger import WDTagger
-            except ImportError:
-                logger.critical(
-                    'WD tagger support requires the "wd-tagger" extra. Install it with: pip install szurubooru-toolkit[wd-tagger]',
-                )
-                exit(1)
-            global wd_tagger
-            with _clients_lock:
-                if wd_tagger is None:
-                    wd_tagger = WDTagger(config.auto_tagger['wd_tagger_model'], config.auto_tagger['wd_tagger_providers'])
+        if config.auto_tagger['wd_tagger'] and wd_tagger is None and importlib.util.find_spec('onnxruntime') is None:
+            logger.critical(
+                'WD tagger support requires the "wd-tagger" extra. Install it with: pip install szurubooru-toolkit[wd-tagger]',
+            )
+            exit(1)
 
         limit = config.auto_tagger['limit']
         limit = int(limit) if limit and int(limit) > 0 else None
