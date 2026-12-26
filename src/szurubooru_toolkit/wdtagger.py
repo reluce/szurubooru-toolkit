@@ -220,7 +220,7 @@ class WDTagger:
         else:
             padded = image
 
-        image_array = np.asarray(padded, dtype=np.float32)[:, :, ::-1]  # RGB -> BGR
+        image_array = np.ascontiguousarray(np.asarray(padded, dtype=np.float32)[:, :, ::-1])  # RGB -> BGR
 
         return np.expand_dims(image_array, axis=0)
 
